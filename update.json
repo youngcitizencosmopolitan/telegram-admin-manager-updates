@@ -1,7 +1,7 @@
 {
-  "version": "4.3.8.0047",
-  "display_version": "0047",
-  "package_url": "https://github.com/youngcitizencosmopolitan/telegram-admin-manager-updates/releases/download/v0047/TelegramAdminManager_v0047_update.zip",
-  "sha256": "3b248fb1d6b44ee8f0339ff6bc6fa494892377c612cd3e6788f2a60907859a51",
-  "notes": "0047 records Telegram-confirmed messages from the existing reservation, without rereading the source after sending. If SQLite is temporarily unavailable, the exact response is saved locally and recorded automatically on a later queue run. Stopping before the request reaches Telegram remains safe to retry. A finished monitoring check can move on to new files while preserving genuinely unconfirmed sends for review. A Premium account keeps its large-file priority during preparation."
+  "version": "4.3.8.0048",
+  "display_version": "0048",
+  "package_url": "https://github.com/youngcitizencosmopolitan/telegram-admin-manager-updates/releases/download/v0048/TelegramAdminManager_v0048_update.zip",
+  "sha256": "13387b308d51e4cac94bf78317a6e88a9cf7243267e0f1f89f8204a73268ae5e",
+  "notes": "0048 monitors new and changed paths through filesystem notifications, without periodic full walks while idle. After a reported filesystem or observer problem, recovery is scheduled hourly. Failed unchanged monitoring batches also back off for an hour. Unconfirmed uploads are displayed separately from known file totals."
 }
