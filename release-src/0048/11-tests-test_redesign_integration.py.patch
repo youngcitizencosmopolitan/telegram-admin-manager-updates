@@ -1,0 +1,13 @@
+--- a/app/tests/test_redesign_integration.py
++++ b/app/tests/test_redesign_integration.py
+@@ -100,6 +100,10 @@
+         pane._set_dashboard(0, 226, 226, 0, None, 0, 100)
+         self.assertNotEqual(pane.remaining_var.get(), '0 Б')
+         self.assertIn('Неподтверждено: 1', pane.monitor_transfer_summary_var.get())
++        pane.task_states = {'other': {'total_files': 226, 'success': 226}}
++        pane._set_dashboard(0, 226, 226, 0, None, 0, 100)
++        self.assertEqual({key: value.get() for key, value in pane.monitor_file_vars.items()},
++                         {'total': '226', 'sent': '226', 'remaining': '0'})
+         def walk(widget):
+             for child in widget.winfo_children():
+                 yield child

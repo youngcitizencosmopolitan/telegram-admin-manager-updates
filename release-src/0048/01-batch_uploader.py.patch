@@ -1,0 +1,224 @@
+--- a/app/batch_uploader.py
++++ b/app/batch_uploader.py
+@@ -21,7 +21,7 @@
+ from tam_core.batch_runs import BatchRun
+ from tam_core.live_rules import LiveSemaphore, RevisionedSeenStore, immutable_settings, route_changed, route_matches, validate_patch
+ from tam_core.file_metadata import has_active_writer, stat_identity
+-from tam_core.folder_events import FolderSnapshotIndex
++from tam_core.folder_events import FolderSnapshotIndex, MONITOR_RECOVERY_SECONDS
+ from tam_core.folder_scan import FolderWalker
+ from tam_core.monitor_remaining import remaining_upload_text
+ from tam_core.monitor_totals import file_totals
+@@ -621,6 +621,7 @@
+         self.monitor_last_signatures: dict[str, str] = {}
+         self.monitor_pending_signatures: dict[str, str] = {}
+         self.monitor_blocked_signatures: dict[str, tuple[str, int]] = {}
++        self.monitor_retry_after: dict[str, tuple[str, float]] = {}
+         self.monitor_recovery_versions: dict[str, int] = {}
+         self.monitor_prepared_targets: set[str] = set()
+         self.monitor_runtime: dict[str, dict[str, Any]] = {}
+@@ -829,6 +830,7 @@
+         for tid in tids:
+             self.monitor_pending_signatures.pop(tid, None)
+             self.monitor_last_signatures.pop(tid, None)
++            getattr(self, 'monitor_retry_after', {}).pop(tid, None)
+         self._refresh_queue_status()
+ 
+     def _new_telegram_client(self, session_path, api_id, api_hash, **kwargs):
+@@ -1203,7 +1205,7 @@
+         self.monitor_tree = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="extended")
+         headings = {
+             "#0": "Правило", "on": "Мон.", "source": "Источник", "folder": "Папка", "target": "Группа",
+-            "interval": "Интервал", "last": "Последняя проверка", "next": "Следующая",
++            "interval": "Режим", "last": "Последняя проверка", "next": "Повтор",
+             "admins": "Админы (кэш)", "topics": "Темы (кэш)", "new": "Осталось файлов", "queue": "Очередь", "state": "Состояние",
+         }
+         widths = {"#0": 145, "on": 50, "source": 95, "folder": 225, "target": 180, "interval": 70, "last": 120,
+@@ -1294,7 +1296,7 @@
+         self.monitor_tree = ttk.Treeview(rules_panel, columns=cols, show="tree headings", selectmode="extended")
+         headings = {
+             "#0": "Правило", "on": "Мон.", "folder": "Папка", "target": "Группа",
+-            "caption": "Подпись", "interval": "Интервал", "new": "Осталось файлов", "queue": "Работа",
++            "caption": "Подпись", "interval": "Режим", "new": "Осталось файлов", "queue": "Работа",
+             "progress": "%", "speed": "Скорость", "eta": "Осталось", "state": "Состояние",
+         }
+         widths = {
+@@ -1566,14 +1568,11 @@
+         ttk.Label(panel, textvariable=self.monitor_file_note_var).grid(row=3, column=0, columnspan=3, sticky='w', pady=(4, 0))
+         self.monitor_file_panel = panel
+ 
+-    def _render_file_totals(self, counts, blocked):
++    def _render_file_totals(self, counts):
+         if not hasattr(self, 'monitor_file_vars'):
+             return
+         for key, variable in self.monitor_file_vars.items():
+             value = counts.get(key)
+-            # Durable unconfirmed rows may precede a fresh catalog snapshot.
+-            if blocked > (counts.get('remaining') or 0):
+-                value = None
+             variable.set('Сверка…' if value is None else f'{value:,}'.replace(',', ' '))
+         notes = ['Сверка истории…' if counts.get('checking') else 'Включая файлы, найденные в истории отправок']
+         if counts.get('limits'):
+@@ -1664,7 +1663,7 @@
+             admin_sessions = {str(x) for x in (entry.get("admin_sessions") or []) if x}
+             known_admins = len(admin_sessions & accounts)
+             topics_count = len(entry.get("topics") or {})
+-            interval = max(15, min(3600, int(rule.get("monitor_interval", 60) or 60)))
++            monitor_mode = ('1 ч' if self.monitor_active and runtime.get('watcher_unavailable') else 'События') if monitored else '—'
+             base_state = "Наблюдается" if self.monitor_active and monitored else "Ожидает запуска" if monitored else "Выключен"
+             state_text = str(runtime.get("state") or base_state)
+ 
+@@ -1711,7 +1710,7 @@
+                         str(rule.get("folder", "")),
+                         self.app.group_display_name(str(rule.get("target", ""))) if hasattr(self.app, "group_display_name") else str(rule.get("target", "")),
+                         caption if caption else "—",
+-                        f"{interval}с",
++                        monitor_mode,
+                         remaining_upload_text(task_state),
+                         presentation['status'],
+                         presentation['progress'] if tid in live_ids else '—',
+@@ -1728,7 +1727,7 @@
+                     values=(
+                         "✓" if monitored else "—", "Автономно", str(rule.get("folder", "")),
+                         self.app.group_display_name(str(rule.get("target", ""))) if hasattr(self.app, "group_display_name") else str(rule.get("target", "")),
+-                        f"{interval}с", self._clock(runtime.get("last_check") or rule.get("monitor_last_check", 0)), next_text,
++                        monitor_mode, self._clock(runtime.get("last_check") or rule.get("monitor_last_check", 0)), next_text,
+                         f"{known_admins}/{len(accounts)}" if accounts else "0/0", str(topics_count),
+                         remaining_upload_text(task_state),
+                         work_text, state_text,
+@@ -2348,14 +2347,6 @@
+         self.app.log(f"Мониторинг: удалено правил: {len(ids)}.")
+         self.refresh_monitor_tab()
+ 
+-    def _set_monitor_interval(self, tid: str, value: int) -> None:
+-        rule = self.app.monitor_rules.get(tid)
+-        if not rule:
+-            return
+-        rule["monitor_interval"] = max(15, min(3600, int(value)))
+-        self.app.monitor_rules.put(rule)
+-        self.refresh_monitor_tab()
+-
+     def _show_monitor_context(self, event: tk.Event) -> None:
+         actions = actions_for(self.monitor_tree)
+         selected = actions.prepare_context(event)
+@@ -2368,12 +2359,6 @@
+         menu = tk.Menu(self.monitor_tree, tearoff=False)
+         menu.add_command(label=("✓ Мониторинг включён" if bool(rule.get("monitor_folder", False)) else "Включить мониторинг"), command=self.toggle_selected_monitor_rule)
+         menu.add_command(label="➕ Добавить в очередь", command=self.enqueue_selected_monitor_rule)
+-        interval_menu = tk.Menu(menu, tearoff=False)
+-        current_interval = int(rule.get("monitor_interval", 60) or 60)
+-        for value in (15, 30, 60, 120, 300, 600, 1800, 3600):
+-            mark = "✓ " if current_interval == value else ""
+-            interval_menu.add_command(label=f"{mark}{value} сек.", command=lambda v=value, rid=iid: self._set_monitor_interval(rid, v))
+-        menu.add_cascade(label="⏱ Интервал проверки", menu=interval_menu)
+         menu.add_command(label="🔄 Синхронизировать темы", command=self.sync_selected_monitor_topics)
+         menu.add_command(label="🧠 Сбросить кэш группы", command=self.clear_selected_group_cache)
+         menu.add_separator()
+@@ -3546,15 +3531,16 @@
+                 if self.monitor_stop_event.is_set():
+                     return
+                 tid = str(task.get("id", ""))
+-                interval = max(15, min(3600, int(task.get("monitor_interval", 60) or 60)))
+                 index = self._folder_indexes.get(tid)
+-                if now < next_due.get(tid, 0.0) and not (index and index.needs_poll):
++                index_pending = index is None or index.needs_poll
++                if now < next_due.get(tid, 0.0) and not index_pending:
+                     continue
+-                next_due[tid] = now + interval
+-                wall_now = time.time()
++                # The periodic tick only republishes the in-memory snapshot so
++                # work rejected while the rule was busy can be queued later.
++                next_due[tid] = now + 5
+                 runtime = self.monitor_runtime.setdefault(tid, {})
+-                runtime.update({"last_check": wall_now, "next_check": wall_now + interval, "state": "Сканирование…"})
+-                self._ui_latest(('monitor',), self.refresh_monitor_tab)
++                if index_pending:
++                    runtime['last_check'] = time.time()
+                 signature, current_files = await asyncio.to_thread(self._scan_monitor_snapshot, task)
+                 getter = getattr(self.app.monitor_rules, "get", None)
+                 latest = getter(tid) if callable(getter) else task
+@@ -3564,6 +3550,9 @@
+                     continue
+                 index = self._folder_indexes.get(tid)
+                 detected_at = time.time()
++                retry_at = getattr(index, 'next_recovery', None)
++                runtime['next_check'] = detected_at + max(0, retry_at - time.monotonic()) if retry_at else 0
++                runtime['watcher_unavailable'] = getattr(index, 'watcher_unavailable', False)
+ 
+                 # File arrival detection is independent from uploads. Persist the
+                 # observed path set immediately, even if another upload currently
+@@ -3617,9 +3606,11 @@
+                 has_work = bool(index is not None and getattr(index, 'has_work', False))
+                 blocked = getattr(self, 'monitor_blocked_signatures', {}).get(tid)
+                 recovery_version = getattr(self, 'monitor_recovery_versions', {}).get(tid, 0)
++                retry_signature, retry_after = getattr(self, 'monitor_retry_after', {}).get(tid, ('', 0))
++                waiting_to_retry = signature == retry_signature and time.monotonic() < retry_after
+                 changed = (signature not in {'missing', 'error', 'pending', 'scanning'}
+                            and (signature != old or has_work) and signature != pending
+-                           and blocked != (signature, recovery_version))
++                           and blocked != (signature, recovery_version) and not waiting_to_retry)
+                 if signature == 'scanning':
+                     count = len(index.relative_files) if index is not None else 0
+                     runtime['state'] = f'Сверка каталога: {count:,} файлов'
+@@ -3628,9 +3619,13 @@
+                 elif new_count > 0:
+                     runtime["state"] = f"Новых файлов: {new_count} → очередь" if changed else f"Новых файлов: {new_count}"
+                 elif signature == "missing":
+-                    runtime["state"] = "Папка недоступна"
++                    runtime["state"] = "Папка недоступна · повтор через час"
+                 elif signature == "error":
+-                    runtime["state"] = "Ошибка сканирования"
++                    runtime["state"] = "Ошибка сканирования · повтор через час"
++                elif waiting_to_retry:
++                    runtime['state'] = 'Ошибка сверки · повтор через час'
++                elif not changed and runtime['watcher_unavailable']:
++                    runtime['state'] = 'Уведомления недоступны · проверка раз в час'
+                 else:
+                     runtime["state"] = "Изменения → очередь" if changed else "Без изменений"
+                 if changed:
+@@ -4386,22 +4381,25 @@
+                         task = task_by_id.get(tid, {})
+                         state = self.task_states.get(tid, {})
+                         blocked_count = int(state.get('blocked', 0) or 0)
+-                        if blocked_count and tid in sigs:
+-                            if not hasattr(self, 'monitor_blocked_signatures'):
+-                                self.monitor_blocked_signatures = {}
+-                            self.monitor_blocked_signatures[tid] = (sigs[tid], recovery_versions.get(tid, 0))
+                         current_rule = self.app.monitor_rules.get(tid)
+-                        scan_complete = (tid not in hard_error_ids and not was_stopped
+-                                         and not state.get('checking_history')
+-                                         and int(state.get('failed', 0) or 0) == 0
+-                                         and bool(current_rule and current_rule.get('monitor_folder', True)
+-                                                  and route_matches(task, current_rule)))
++                        if (tid not in sigs or was_stopped or not current_rule
++                                or not current_rule.get('monitor_folder', True) or not route_matches(task, current_rule)):
++                            continue
++                        scan_complete = (tid not in hard_error_ids and not state.get('checking_history')
++                                         and int(state.get('failed', 0) or 0) == 0)
++                        retries = self.__dict__.setdefault('monitor_retry_after', {})
++                        if not scan_complete:
++                            retries[tid] = (sigs[tid], time.monotonic() + MONITOR_RECOVERY_SECONDS)
++                            continue
++                        retries.pop(tid, None)
++                        if blocked_count:
++                            self.__dict__.setdefault('monitor_blocked_signatures', {})[tid] = (
++                                sigs[tid], recovery_versions.get(tid, 0))
+                         if scan_complete and blocked_count and not state.get('restored_monitor_delta'):
+                             # The examined paths do not need another full-folder pass.
+                             # Reservations and the successful upload signature stay pending.
+                             self._ack_monitor_work(task)
+-                        success = scan_complete and not blocked_count
+-                        if success and tid in sigs:
++                        if not blocked_count:
+                             getattr(self, 'monitor_blocked_signatures', {}).pop(tid, None)
+                             self._ack_monitor_work(task)
+                             if not state.get('restored_monitor_delta'):
+@@ -7052,7 +7050,7 @@
+         counts = getattr(self, '_monitor_file_totals', None)
+         if counts is None:
+             counts = file_totals(list(getattr(self, 'task_states', {}).values()))
+-        self._render_file_totals(counts, blocked)
++        self._render_file_totals(counts)
+         self.total_speed_var.set(_fmt_speed(speed))
+         self.done_var.set(f"{done_files} / {total_files}")
+         self.remaining_var.set(_fmt_bytes(remaining) if remaining else (f'Проверить: {blocked}' if blocked else '0 Б'))

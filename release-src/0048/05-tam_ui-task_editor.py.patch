@@ -1,0 +1,42 @@
+--- a/app/tam_ui/task_editor.py
++++ b/app/tam_ui/task_editor.py
+@@ -60,7 +60,7 @@
+         self.forum_topics_var = tk.BooleanVar(value=bool(src.get("forum_topics_from_subfolders", False)))
+         self.forum_auto_create_var = tk.BooleanVar(value=bool(src.get("forum_auto_create_topics", True)))
+         self.monitor_folder_var = tk.BooleanVar(value=bool(src.get("monitor_folder", False)))
+-        self.monitor_interval_var = tk.StringVar(value=str(src.get("monitor_interval", 60)))
++        self._legacy_monitor_interval = src.get('monitor_interval', 60)
+ 
+         ttk.Label(body, text="Название:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=5)
+         ttk.Entry(body, textvariable=self.name_var).grid(row=0, column=1, sticky="ew", pady=5)
+@@ -137,9 +137,6 @@
+             text="Мониторить папку: новые подпапки → темы, новые файлы → загрузка",
+             variable=self.monitor_folder_var,
+         ).pack(side="left")
+-        ttk.Label(monitor_row, text="каждые").pack(side="left", padx=(12, 4))
+-        ttk.Entry(monitor_row, textvariable=self.monitor_interval_var, width=6).pack(side="left")
+-        ttk.Label(monitor_row, text="сек.").pack(side="left", padx=(4, 0))
+         ttk.Label(
+             forum,
+             text="Файлы прямо в корневой папке отправляются в «Общую» тему. Вложенные папки второго уровня остаются в теме своей папки первого уровня.",
+@@ -264,11 +261,6 @@
+             delay = max(0.0, float(self.delay_var.get().replace(",", ".")))
+         except ValueError:
+             messagebox.showerror("Telegram Admin Manager", "Пауза должна быть числом.", parent=self)
+-            return
+-        try:
+-            monitor_interval = max(15, min(3600, int(float(self.monitor_interval_var.get().replace(",", ".")))))
+-        except ValueError:
+-            messagebox.showerror("Telegram Admin Manager", "Интервал мониторинга должен быть числом (15–3600 сек.).", parent=self)
+             return
+         name = self.name_var.get().strip() or Path(folder).name or "Задание"
+         self.result = {
+@@ -294,7 +286,7 @@
+             "forum_topics_from_subfolders": bool(self.forum_topics_var.get()),
+             "forum_auto_create_topics": bool(self.forum_auto_create_var.get()),
+             "monitor_folder": bool(self.monitor_folder_var.get()),
+-            "monitor_interval": monitor_interval,
++            "monitor_interval": self._legacy_monitor_interval,
+             "enabled": bool(self.enabled_var.get()),
+             "scan_files": 0,
+             "scan_bytes": 0,

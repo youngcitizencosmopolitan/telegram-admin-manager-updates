@@ -1,0 +1,10 @@
+--- a/app/tam_ui/bulk_editor.py
++++ b/app/tam_ui/bulk_editor.py
+@@ -16,7 +16,6 @@
+     ("recursive", "Подпапки", bool, True),
+     ("send_videos", "Отправлять видео", bool, True),
+     ("send_photos", "Отправлять фото", bool, False),
+-    ("monitor_interval", "Интервал мониторинга, сек.", int, 60),
+ )
+ 
+ def selected_patch(choices):

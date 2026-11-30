@@ -1,0 +1,18 @@
+--- a/app/tests/test_monitor_delta_upload.py
++++ b/app/tests/test_monitor_delta_upload.py
+@@ -126,8 +126,15 @@
+         self.assertFalse(self.index.has_work)
+ 
+     def test_real_dispatch_retains_failed_work_for_retry(self):
++        import time
++
++        started = time.monotonic()
+         self.run_queue(failed=True)
+         self.assertEqual(self.index.work_snapshot()['files'], ['new.mp4'])
++        signature, deadline = self.pane.monitor_retry_after['r1']
++        self.assertEqual(signature, 'queued-sig')
++        self.assertGreaterEqual(deadline, started + 3600)
++        self.assertLessEqual(deadline, time.monotonic() + 3600)
+ 
+     def test_real_dispatch_retains_arrival_during_successful_upload(self):
+         self.run_queue(later=True)

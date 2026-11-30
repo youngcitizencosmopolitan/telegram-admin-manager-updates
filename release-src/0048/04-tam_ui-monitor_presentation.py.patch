@@ -1,0 +1,8 @@
+--- a/app/tam_ui/monitor_presentation.py
++++ b/app/tam_ui/monitor_presentation.py
+@@ -52,4 +52,4 @@
+     return dict(name=rule.get('name', 'Правило'), folder=rule.get('folder', ''),
+                 target=rule.get('target', ''), status=status, progress=progress,
+                 detail=detail, recovery_count=blocked, caption=rule.get('caption', ''),
+-                interval=f"Проверка каждые {rule.get('monitor_interval', 60)} с")
++                interval=('Проверка раз в час' if runtime.get('watcher_unavailable') else 'По событиям Windows'))
