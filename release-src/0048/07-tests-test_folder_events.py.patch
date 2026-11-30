@@ -1,0 +1,160 @@
+--- a/app/tests/test_folder_events.py
++++ b/app/tests/test_folder_events.py
+@@ -48,7 +48,7 @@
+ 
+         self.index = FolderSnapshotIndex({'folder': str(self.root), 'recursive': True}, scan,
+             lambda size: 'too_large' if size > 20 else 'small',
+-            clock=lambda: self.now[0], event_factory=FakeEvents, quiet=3, reconcile=300)
++            clock=lambda: self.now[0], event_factory=FakeEvents, quiet=3)
+ 
+     def tearDown(self):
+         if hasattr(self, 'index'):
+@@ -116,53 +116,82 @@
+         self.assertEqual(self.index.snapshot()[1], {'renamed.mp4'})
+         self.assertEqual(self.scans, 1)
+ 
+-    def test_full_reconciliation_finds_missed_events(self):
+-        self.stable()
+-        (self.root / 'missed.mp4').write_bytes(b'a')
+-        self.now[0] = 300
+-        self.assertEqual(self.index.snapshot()[0], 'pending')
+-        self.now[0] = 303
+-        self.assertEqual(self.index.snapshot()[1], {'missed.mp4'})
++    def test_healthy_idle_monitor_performs_no_filesystem_access_even_after_hours(self):
++        first = self.stable()
++        for second in (60, 300, 3600, 86400):
++            self.now[0] = second
++            self.assertFalse(self.index.needs_poll)
++            with patch.object(Path, 'is_dir', side_effect=AssertionError('Idle monitor touched the disk')):
++                self.assertEqual(self.index.snapshot(), first)
++        self.assertEqual(self.scans, 1)
++
++    def test_failed_watcher_falls_back_to_full_scans(self):
++        self.stable()
++        dead = self.index.events
++        dead.healthy = False
++        (self.root / 'fallback.mp4').write_bytes(b'a')
++        self.index.snapshot()
++        self.now[0] = 3602
++        self.assertFalse(self.index.needs_poll)
++        self.index.snapshot()
++        self.assertEqual(self.scans, 1)
++        self.now[0] = 3603
++        self.assertTrue(self.index.needs_poll)
++        self.index.snapshot()
++        self.now[0] = 3606
++        self.assertEqual(self.index.snapshot()[1], {'fallback.mp4'})
++        self.assertTrue(dead.closed)
++        self.assertTrue(self.index.events.healthy)
+         self.assertEqual(self.scans, 2)
+ 
+-    def test_failed_watcher_falls_back_to_full_scans(self):
+-        self.stable()
+-        self.index.events.healthy = False
+-        (self.root / 'fallback.mp4').write_bytes(b'a')
+-        self.index.snapshot()
+-        self.now[0] += 3
+-        self.assertEqual(self.index.snapshot()[1], {'fallback.mp4'})
+-        self.assertGreaterEqual(self.scans, 3)
+-
+     def test_fallback_still_requests_periodic_reconciliation(self):
+-        self.stable()
+-        self.index.events.healthy = False
+-        self.now[0] = 300
++        class FailedEvents(FakeEvents):
++            healthy = False
++
++        self.index.event_factory = FailedEvents
++        self.index.snapshot()
++        self.now[0] = 3600
+         self.assertTrue(self.index.needs_poll)
++        self.index.snapshot()
++        self.now[0] = 7199
++        self.assertFalse(self.index.needs_poll)
++        self.index.snapshot()
++        self.assertEqual(self.scans, 2)
++        self.now[0] = 7200
++        self.assertTrue(self.index.needs_poll)
+ 
+     def test_failed_full_reconciliation_is_retried_without_losing_force_flag(self):
+-        self.stable()
+-        self.index.events.notify(self.root / 'new', kind='created', is_directory=True)
+         with patch.object(self.index, 'scan', side_effect=OSError('transient folder error')):
+             self.assertEqual(self.index.snapshot()[0], 'error')
++        self.now[0] = 3599
++        self.assertFalse(self.index.needs_poll)
++        self.assertEqual(self.index.snapshot()[0], 'error')
++        self.now[0] = 3600
+         self.assertTrue(self.index.needs_poll)
+-        before = self.scans
+-        self.index.snapshot()
+-        self.assertEqual(self.scans, before + 1)
++        self.index.snapshot()
++        self.assertEqual(self.scans, 1)
+ 
+     def test_directory_topology_and_overflow_force_reconciliation(self):
+         self.stable()
+         folder = self.root / 'new'
+         folder.mkdir()
+-        (folder / 'new.mp4').write_bytes(b'a')
++        media = folder / 'new.mp4'
++        media.write_bytes(b'a')
+         self.index.events.notify(folder, kind='created', is_directory=True)
++        self.index.events.notify(media, kind='created')
+         self.index.snapshot()
+         self.now[0] += 3
+         self.assertEqual(self.index.snapshot()[1], {'new/new.mp4'})
++        self.assertEqual(self.scans, 1)
+         for i in range(6):
+             self.index.events.notify(self.root / ('%d.mp4' % i))
+         self.index.snapshot()
+-        self.assertEqual(self.scans, 3)
++        self.now[0] = 3602
++        self.index.snapshot()
++        self.assertEqual(self.scans, 1)
++        self.now[0] = 3603
++        self.index.snapshot()
++        self.assertEqual(self.scans, 2)
+ 
+     def test_oversized_and_outside_files_are_ignored_until_eligible(self):
+         big = self.root / 'big.mp4'
+@@ -175,6 +204,21 @@
+         self.now[0] += 3
+         self.assertEqual(self.index.snapshot()[1], {'big.mp4'})
+ 
++    def test_windows_style_directory_deletion_schedules_repair(self):
++        nested = self.root / 'folder' / 'nested'
++        nested.mkdir(parents=True)
++        media = nested / 'file.mp4'
++        media.write_bytes(b'video')
++        self.stable()
++        media.unlink()
++        nested.rmdir()
++        self.index.events.notify(nested, kind='deleted')
++        self.index.snapshot()
++        self.assertEqual(self.scans, 1)
++        self.now[0] = 3603
++        self.assertEqual(self.index.snapshot()[1], set())
++        self.assertEqual(self.scans, 2)
++
+     def test_close_stops_observer_and_read_events_do_not_trigger_scans(self):
+         self.stable()
+         events = self.index.events
+@@ -190,9 +234,17 @@
+         self.stable()
+         path.unlink()
+         self.root.rmdir()
++        self.index.events.healthy = False
++        self.index.snapshot()
++        self.now[0] = 3603
+         self.assertEqual(self.index.snapshot(), ('missing', set()))
+         self.root.mkdir()
++        self.now[0] = 7202
++        with patch.object(Path, 'is_dir', side_effect=AssertionError('Retried mount before the hour')):
++            self.assertEqual(self.index.snapshot(), ('missing', set()))
++        self.now[0] = 7203
+         self.assertEqual(self.index.snapshot()[1], set())
++        self.assertTrue(self.index.events.healthy)
+ 
+     def test_file_disappearing_during_incremental_refresh_does_not_stop_monitor(self):
+         from tam_core.folder_events import read_stamp as original
